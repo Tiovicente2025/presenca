@@ -34,6 +34,25 @@
     <p id="sem-pessoas" class="vazio">Ninguém cadastrado. O app só registra quem estiver nesta lista; os outros rostos não são gravados.</p>
   </section>
 
+  <section id="tela-veiculos" class="tela" hidden>
+    <header><h2>Veículos</h2><button id="v-novo">Adicionar placa</button></header>
+    <div id="v-baixar-caixa">
+      <p>Leia a placa e veja tipo, cor e marca provável por uma foto. Para isso, baixe o leitor uma vez (112 MB, de preferência no Wi-Fi). A foto não sai do aparelho.</p>
+      <button id="v-baixar" class="principal">Baixar leitor de veículos</button>
+      <progress id="v-progresso" max="1" value="0" aria-label="Download do leitor" hidden></progress>
+    </div>
+    <div id="v-fotos" hidden>
+      <div class="acoes"><button id="v-tirar" class="principal">Tirar foto</button><button id="v-escolher">Escolher foto</button></div>
+      <input type="file" id="v-arq-camera" accept="image/*" capture="environment" hidden><input type="file" id="v-arq" accept="image/*" hidden>
+      <canvas id="v-quadro" role="img" aria-label="Foto analisada" hidden></canvas>
+      <p id="v-aviso" role="status" hidden></p>
+      <ul id="v-resultado"></ul>
+    </div>
+    <h3>Minha lista</h3>
+    <ul id="v-lista" class="lista"></ul>
+    <p id="v-vazia">Nenhum veículo salvo. Quando a placa estiver na lista, o app mostra a marca e o responsável que você cadastrou.</p>
+  </section>
+
   <section id="tela-relatorios" class="tela" hidden>
     <header><h2>Relatórios</h2><button id="exportar">Baixar para Excel</button></header>
     <div class="filtros">
@@ -53,7 +72,7 @@
       <label class="marcar"><input type="checkbox" name="vida"> Recusar foto ou tela na frente da câmera</label>
     </form>
     <h3>Cópia de segurança</h3>
-    <p>O arquivo contém rostos e visitas, sem senha. Guarde em local protegido.</p>
+    <p>O arquivo contém rostos, visitas e veículos, sem senha. Guarde em local protegido.</p>
     <div class="acoes"><button id="backup">Salvar cópia</button><button id="restaurar">Restaurar cópia</button><input type="file" id="arq-backup" accept=".json,application/json" hidden></div>
     <h3>Dados</h3>
     <p>Tudo fica só neste aparelho. Limpar os dados do navegador apaga os cadastros.</p>
@@ -64,6 +83,7 @@
 <nav>
   <button data-tela="camera" aria-current="page">Câmera</button>
   <button data-tela="pessoas">Pessoas</button>
+  <button data-tela="veiculos">Veículos</button>
   <button data-tela="relatorios">Relatórios</button>
   <button data-tela="ajustes">Ajustes</button>
 </nav>
@@ -78,6 +98,18 @@
     <p id="aviso-cadastro" role="status">Use de 1 a 5 fotos, só com a pessoa, de frente e com boa luz.</p>
     <label class="marcar"><input type="checkbox" id="autorizou"> A pessoa autorizou o uso do rosto para registrar presença</label>
     <div class="acoes fim"><button value="cancelar">Cancelar</button><button type="button" id="salvar" class="principal" disabled>Salvar</button></div>
+  </form>
+</dialog>
+<dialog id="v-cadastro">
+  <form id="v-form">
+    <h2>Salvar veículo</h2>
+    <label>Placa<input name="placa" maxlength="10" autocomplete="off" autocapitalize="characters" required></label>
+    <label>Marca<input name="marca" maxlength="40" autocomplete="off"></label>
+    <label>Modelo<input name="modelo" maxlength="40" autocomplete="off"></label>
+    <label>Cor<input name="cor" maxlength="20" autocomplete="off"></label>
+    <label>Responsável<input name="responsavel" maxlength="80" autocomplete="off"></label>
+    <p id="v-erro" role="status"></p>
+    <div class="acoes fim"><button type="button" id="v-cancelar">Cancelar</button><button class="principal">Salvar</button></div>
   </form>
 </dialog>
 <div id="recado" role="status" hidden></div>

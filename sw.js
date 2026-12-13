@@ -1,8 +1,9 @@
 // Guarda o app no aparelho para abrir sem internet. Mude VERSAO ao trocar modelos ou lib.
-const VERSAO = 'presenca-2';
+const VERSAO = 'presenca-3';
 const FIXOS = ['lib/ort.wasm.min.mjs', 'lib/ort-wasm-simd-threaded.mjs', 'lib/ort-wasm-simd-threaded.wasm',
   'modelos/yunet.onnx', 'modelos/sface.onnx', 'modelos/minifasnet.onnx'];
 const APP = ['./', 'index.html', 'estilo.css', 'app.js', 'banco.js', 'presenca.js', 'motor.js', 'motor-worker.js',
+  'veiculos.js', 'veiculo-motor.js', 'veiculo-worker.js',
   'manifest.webmanifest', 'icones/192.png', 'icones/512.png', 'icones/mascara.png'];
 
 self.addEventListener('install', (e) => {

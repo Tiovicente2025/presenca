@@ -1,5 +1,6 @@
 import * as banco from './banco.js';
 import { PADRAO, Presenca, reconhecer, semelhanca, resumir, duracao, csv } from './presenca.js';
+import { iniciar as iniciarVeiculos, limpar as limparPlaca, chave as chavePlaca } from './veiculos.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, txt, props = {}) => Object.assign(document.createElement(tag), txt == null ? {} : { textContent: txt }, props);
@@ -163,6 +164,8 @@ document.addEventListener('visibilitychange', () => {
   else if (religar) { religar = false; ligar(); }
 });
 
+const carros = iniciarVeiculos({ $, el, recado, pixels, soltarCamera: () => { if (fluxo) desligar(); } });
+
 // ---------- navegacao ----------
 for (const b of document.querySelectorAll('nav button')) b.onclick = () => {
   for (const o of document.querySelectorAll('nav button')) {
@@ -170,6 +173,7 @@ for (const b of document.querySelectorAll('nav button')) b.onclick = () => {
     $(`tela-${o.dataset.tela}`).hidden = o !== b;
   }
   if (b.dataset.tela === 'relatorios') relatorio();
+  if (b.dataset.tela !== 'veiculos') carros.sair();
 };
 
 // ---------- pessoas ----------
@@ -336,7 +340,7 @@ form.onchange = async () => {
 
 $('backup').onclick = async () => {
   const ps = (await banco.pessoas()).map((p) => ({ ...p, vetores: p.vetores.map((v) => [...v]) }));
-  baixar(`presenca-copia-${hoje()}.json`, JSON.stringify({ app: 'presenca', versao: 1, pessoas: ps, visitas: await banco.visitas() }), 'application/json');
+  baixar(`presenca-copia-${hoje()}.json`, JSON.stringify({ app: 'presenca', versao: 1, pessoas: ps, visitas: await banco.visitas(), veiculos: await banco.veiculos() }), 'application/json');
 };
 $('restaurar').onclick = () => $('arq-backup').click();
 $('arq-backup').onchange = async ({ target }) => {
@@ -351,18 +355,27 @@ $('arq-backup').onchange = async ({ target }) => {
       return { id: String(p.id), nome: String(p.nome), vetores, foto: p.foto, autorizado: +p.autorizado };
     });
     const vs = d.visitas.map((v) => { if (!v.id || !(v.fim >= v.inicio)) throw new Error('visita'); return { id: String(v.id), pessoa: String(v.pessoa), inicio: +v.inicio, fim: +v.fim }; });
-    await banco.restaurar(ps, vs);
+    const cs = (d.veiculos || []).map((v) => {
+      const placa = limparPlaca(v.placa);
+      if (placa.length < 5) throw new Error('veiculo');
+      const t = (k) => String(v[k] || '');
+      return { chave: chavePlaca(placa), placa, marca: t('marca'), modelo: t('modelo'), cor: t('cor'), responsavel: t('responsavel') };
+    });
+    await banco.restaurar(ps, vs, cs);
     await recarregar();
-    recado(`Cópia restaurada: ${ps.length} pessoas e ${vs.length} visitas.`);
+    await carros.recarregar();
+    recado(`Cópia restaurada: ${ps.length} pessoas, ${vs.length} visitas e ${cs.length} veículos.`);
   } catch { recado('Este arquivo não é uma cópia válida do app. Nada foi alterado.'); }
   target.value = '';
 };
 $('apagar-tudo').onclick = async () => {
-  if (!confirm('Apagar todas as pessoas, rostos e visitas deste aparelho? Não dá para desfazer.')) return;
+  if (!confirm('Apagar todas as pessoas, rostos, visitas e veículos deste aparelho? Não dá para desfazer.')) return;
   if (fluxo) desligar();
   await banco.apagarTudo();
   presenca = new Presenca(ajustes);
   await recarregar();
+  await carros.recarregar();
+  carros.limparTela();
   mostrarPresentes(Date.now());
   recado('Todos os dados foram apagados.');
 };
@@ -376,6 +389,8 @@ try {
   presenca = new Presenca(ajustes, await banco.visitas(Date.now() - ajustes.ausencia * 1000));
   mostrarAjustes();
   await recarregar();
+  await carros.recarregar();
+  await carros.mostrarEstado();
   await motorPronto;
   $('ligar').disabled = false;
   textoCapa();
