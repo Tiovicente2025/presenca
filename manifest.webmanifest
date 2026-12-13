@@ -1,0 +1,10 @@
+{
+  "name": "Presença", "short_name": "Presença", "lang": "pt-BR", "id": "./", "start_url": "./", "scope": "./",
+  "description": "Registro de presença por rosto, com os dados só no aparelho.",
+  "display": "standalone", "background_color": "#12312b", "theme_color": "#12312b",
+  "icons": [
+    { "src": "icones/192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icones/512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icones/mascara.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

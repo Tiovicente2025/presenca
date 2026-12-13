@@ -1,0 +1,4 @@
+- YuNet (modelos/yunet.onnx): MIT, Shiqi Yu, OpenCV Zoo. Alterado para aceitar tamanhos de entrada variaveis.
+- SFace (modelos/sface.onnx): Apache-2.0, OpenCV Zoo. Alterado: pesos guardados em 8 bits para reduzir o arquivo; o calculo continua em 32 bits.
+- MiniFASNet V2 (modelos/minifasnet.onnx): Apache-2.0, Minivision (Silent-Face-Anti-Spoofing), exportado por yakhyo/face-anti-spoofing.
+- ONNX Runtime Web (lib/): MIT, Microsoft.

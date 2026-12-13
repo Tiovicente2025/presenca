@@ -1,0 +1,385 @@
+import * as banco from './banco.js';
+import { PADRAO, Presenca, reconhecer, semelhanca, resumir, duracao, csv } from './presenca.js';
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, txt, props = {}) => Object.assign(document.createElement(tag), txt == null ? {} : { textContent: txt }, props);
+let ajustes, pessoas = [], presenca;
+
+// ---------- motor (em segundo plano, para a tela nao travar) ----------
+const motor = new Worker('motor-worker.js', { type: 'module' });
+const pedidos = new Map();
+let seq = 0;
+const motorPronto = new Promise((ok, ruim) => {
+  motor.onmessage = ({ data }) => {
+    if (data.pronto) return ok();
+    if (data.falha) return ruim(new Error(data.falha));
+    const p = pedidos.get(data.id);
+    pedidos.delete(data.id);
+    if (data.erro) p.ruim(new Error(data.erro)); else p.ok(data.faces);
+  };
+  motor.onerror = (e) => ruim(new Error(e.message || 'falha ao abrir o motor'));
+});
+motorPronto.catch(() => {}); // tratado no inicio do app
+const analisar = (img, opcoes) => new Promise((ok, ruim) => {
+  const id = ++seq;
+  pedidos.set(id, { ok, ruim });
+  motor.postMessage({ id, img, opcoes }, [img.data.buffer]);
+});
+
+const tela = el('canvas'), ctx = tela.getContext('2d', { willReadFrequently: true });
+function pixels(fonte, w, h, maximo) {
+  const e = Math.min(1, maximo / Math.max(w, h));
+  tela.width = Math.round(w * e); tela.height = Math.round(h * e);
+  ctx.drawImage(fonte, 0, 0, tela.width, tela.height);
+  return ctx.getImageData(0, 0, tela.width, tela.height);
+}
+
+let sumir;
+function recado(t) {
+  $('recado').textContent = t; $('recado').hidden = false;
+  clearTimeout(sumir); sumir = setTimeout(() => { $('recado').hidden = true; }, 5000);
+}
+const erroCamera = (e) => ({
+  NotAllowedError: 'A câmera está bloqueada. Libere a permissão nas configurações do site e tente de novo.',
+  NotFoundError: 'Nenhuma câmera encontrada neste aparelho.',
+  NotReadableError: 'A câmera está em uso por outro aplicativo. Feche-o e tente de novo.',
+})[e.name] || `Não foi possível abrir a câmera: ${e.message}`;
+
+// ---------- camera ----------
+const video = $('video'), marcas = $('marcas');
+let fluxo = null, lado = localStorage.lado || 'user', rodada = 0, trava = null, religar = false;
+
+async function abrirCamera(alvo, facing) {
+  if (!navigator.mediaDevices) throw new Error('abra o app por um endereço https');
+  const f = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } } });
+  alvo.srcObject = f;
+  await alvo.play();
+  return f;
+}
+const fechar = (f) => f?.getTracks().forEach((t) => t.stop());
+
+async function ligar() {
+  desligar();
+  const minha = ++rodada;
+  $('ligar').disabled = true;
+  try {
+    const f = await abrirCamera(video, lado);
+    if (minha !== rodada) return fechar(f);
+    fluxo = f;
+  } catch (e) {
+    $('capa-texto').textContent = erroCamera(e);
+    return;
+  } finally { $('ligar').disabled = false; }
+  video.classList.toggle('espelho', lado === 'user');
+  $('capa').hidden = true;
+  fluxo.getVideoTracks()[0].onended = () => { if (minha === rodada) { desligar(); $('capa-texto').textContent = 'A câmera foi desconectada.'; } };
+  navigator.wakeLock?.request('screen').then((t) => { if (fluxo) trava = t; else t.release(); }, () => {});
+  vigiar(minha);
+}
+function desligar() {
+  rodada++;
+  fechar(fluxo); fluxo = null; video.srcObject = null;
+  trava?.release(); trava = null;
+  marcas.getContext('2d').clearRect(0, 0, marcas.width, marcas.height);
+  $('capa').hidden = false;
+  textoCapa();
+}
+function textoCapa() {
+  $('capa-texto').textContent = pessoas.length
+    ? `${pessoas.length === 1 ? '1 pessoa cadastrada' : `${pessoas.length} pessoas cadastradas`}. Deixe o app aberto e a tela ligada durante o registro.`
+    : 'Cadastre alguém em Pessoas antes de começar. Só quem está cadastrado é registrado.';
+}
+
+const gravadas = new Map();
+const espera = (ms) => new Promise((ok) => setTimeout(ok, ms));
+async function vigiar(minha) {
+  while (minha === rodada) {
+    const ini = performance.now();
+    if (video.readyState >= 2 && video.videoWidth) {
+      try {
+        const img = pixels(video, video.videoWidth, video.videoHeight, 960);
+        const dim = [img.width, img.height];
+        const faces = await analisar(img, { lado: 320, vida: ajustes.vida });
+        if (minha !== rodada) return;
+        await registrar(faces, dim);
+      } catch (e) { console.error(e); recado(`Falha ao analisar a imagem: ${e.message}`); await espera(2000); }
+    }
+    await espera(Math.max(30, 200 - (performance.now() - ini)));
+  }
+}
+
+async function registrar(faces, dim) {
+  const agora = Date.now(), itens = [], usados = new Set();
+  for (const f of faces) {
+    let texto = 'não cadastrado', cor = '#cfd8d4';
+    if (f.pequeno) texto = 'chegue mais perto';
+    else if (ajustes.vida && f.vida < 0.5) { texto = 'parece foto ou tela'; cor = '#ffc24d'; }
+    else {
+      const { pessoa } = reconhecer(f.vetor, pessoas, ajustes.limite);
+      if (pessoa && !usados.has(pessoa.id)) {
+        usados.add(pessoa.id);
+        const v = presenca.ver(pessoa.id, agora);
+        texto = v ? `${pessoa.nome} · ${duracao(v.fim - v.inicio)}` : pessoa.nome;
+        cor = '#8fe3c8';
+        if (v && (v.nova || agora - (gravadas.get(v.id) || 0) > 2000)) {
+          gravadas.set(v.id, agora);
+          await banco.salvarVisita(v);
+        }
+      }
+    }
+    itens.push({ f, texto, cor });
+  }
+  desenhar(itens, dim);
+  mostrarPresentes(agora);
+}
+function mostrarPresentes(agora) {
+  const p = presenca.presentes(agora).map((v) => pessoas.find((x) => x.id === v.pessoa)?.nome).filter(Boolean);
+  $('qtd').textContent = p.length;
+  $('presentes').replaceChildren(...p.map((n) => el('li', n)));
+}
+function desenhar(itens, [w, h]) {
+  const L = marcas.clientWidth, A = marcas.clientHeight, dpr = devicePixelRatio || 1, c = marcas.getContext('2d');
+  marcas.width = L * dpr; marcas.height = A * dpr;
+  c.scale(dpr, dpr);
+  const e = Math.max(L / w, A / h), ox = (L - w * e) / 2, oy = (A - h * e) / 2;
+  c.font = '600 16px system-ui, Roboto, sans-serif'; c.lineWidth = 3;
+  for (const { f, texto, cor } of itens) {
+    const larg = (f.x2 - f.x1) * e, y = f.y1 * e + oy;
+    let x = f.x1 * e + ox;
+    if (lado === 'user') x = L - x - larg;
+    c.strokeStyle = c.fillStyle = cor;
+    c.beginPath(); c.roundRect(x, y, larg, (f.y2 - f.y1) * e, 10); c.stroke();
+    const t = c.measureText(texto).width + 16, tx = Math.max(4, Math.min(L - t - 4, x)), ty = Math.max(4, y - 34);
+    c.beginPath(); c.roundRect(tx, ty, t, 28, 6); c.fill();
+    c.fillStyle = '#08221b'; c.fillText(texto, tx + 8, ty + 20);
+  }
+}
+$('ligar').onclick = ligar;
+$('desligar').onclick = desligar;
+$('virar').onclick = () => { lado = localStorage.lado = lado === 'user' ? 'environment' : 'user'; if (fluxo) ligar(); };
+// O Android corta a camera em segundo plano: solta e religa ao voltar.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { religar = !!fluxo; if (fluxo) desligar(); if ($('cadastro').open) fecharPrevia(); }
+  else if (religar) { religar = false; ligar(); }
+});
+
+// ---------- navegacao ----------
+for (const b of document.querySelectorAll('nav button')) b.onclick = () => {
+  for (const o of document.querySelectorAll('nav button')) {
+    if (o === b) o.setAttribute('aria-current', 'page'); else o.removeAttribute('aria-current');
+    $(`tela-${o.dataset.tela}`).hidden = o !== b;
+  }
+  if (b.dataset.tela === 'relatorios') relatorio();
+};
+
+// ---------- pessoas ----------
+async function recarregar() {
+  pessoas = (await banco.pessoas()).sort((a, b) => a.nome.localeCompare(b.nome));
+  $('sem-pessoas').hidden = pessoas.length > 0;
+  $('lista-pessoas').replaceChildren(...pessoas.map((p) => {
+    const li = el('li'), d = el('div');
+    d.append(el('strong', p.nome), el('small', `Autorizado em ${new Date(p.autorizado).toLocaleDateString('pt-BR')}`));
+    const b = el('button', 'Apagar', { className: 'perigo', onclick: async () => {
+      if (!confirm(`Apagar ${p.nome}, o rosto e todas as visitas? Não dá para desfazer.`)) return;
+      pessoas = pessoas.filter((x) => x.id !== p.id); // para de registrar antes de apagar
+      presenca.abertas.delete(p.id); presenca.vistos.delete(p.id);
+      await banco.apagarPessoa(p.id);
+      await recarregar();
+      recado(`${p.nome} foi apagado do aparelho.`);
+    } });
+    b.setAttribute('aria-label', `Apagar ${p.nome}`);
+    li.append(el('img', null, { src: p.foto, alt: '' }), d, b);
+    return li;
+  }));
+  if (!fluxo && !$('ligar').disabled) textoCapa();
+}
+
+let fotos = [], fluxoPrevia = null, voltarCamera = false;
+const aviso = (t) => { $('aviso-cadastro').textContent = t; };
+function podeSalvar() { $('salvar').disabled = !(fotos.length && $('nome').value.trim() && $('autorizou').checked); }
+function fecharPrevia() { fechar(fluxoPrevia); fluxoPrevia = null; $('video-cadastro').srcObject = null; $('previa').hidden = true; }
+function mostrarFotos() {
+  $('fotos').replaceChildren(...fotos.map((f, i) => {
+    const li = el('li'), b = el('button', null, { type: 'button', onclick: () => { fotos.splice(i, 1); mostrarFotos(); } });
+    b.append(el('img', null, { src: f.foto, alt: `Foto ${i + 1}` }), 'Remover');
+    li.append(b);
+    return li;
+  }));
+  podeSalvar();
+}
+async function juntarFoto(fonte, w, h) {
+  if (fotos.length >= 5) return 'O limite é de 5 fotos.';
+  const img = pixels(fonte, w, h, 1280), e = w / img.width;
+  const copia = el('canvas', null, { width: img.width, height: img.height }); // o video segue andando durante a analise
+  copia.getContext('2d').putImageData(img, 0, 0);
+  await motorPronto;
+  const faces = await analisar(img, { lado: 640, vida: false });
+  if (faces.length !== 1) return faces.length ? `Há ${faces.length} rostos na foto. Use uma só com a pessoa.` : 'Não encontrei um rosto. Tente de frente e com mais luz.';
+  const [f] = faces;
+  if (f.pequeno) return 'O rosto está pequeno demais. Use uma foto mais próxima.';
+  if (fotos.length && semelhanca(fotos[0].vetor, f.vetor) < PADRAO.limite) return 'Esta foto parece ser de outra pessoa.';
+  const outro = reconhecer(f.vetor, pessoas, PADRAO.limite).pessoa;
+  if (outro) return `Esta pessoa parece já estar cadastrada como ${outro.nome}.`;
+  const mini = el('canvas', null, { width: 160, height: 160 }), t = Math.max(f.x2 - f.x1, f.y2 - f.y1) * 1.4;
+  mini.getContext('2d').drawImage(copia, (f.x1 + f.x2 - t) / 2, (f.y1 + f.y2 - t) / 2, t, t, 0, 0, 160, 160);
+  fotos.push({ vetor: f.vetor, foto: mini.toDataURL('image/jpeg', 0.8) });
+  mostrarFotos();
+  return null;
+}
+$('nova').onclick = () => {
+  voltarCamera = !!fluxo;
+  if (fluxo) desligar();
+  fotos = []; $('nome').value = ''; $('autorizou').checked = false;
+  aviso('Use de 1 a 5 fotos, só com a pessoa, de frente e com boa luz.');
+  mostrarFotos();
+  $('cadastro').showModal();
+};
+$('cadastro').onclose = () => { fecharPrevia(); fotos = []; mostrarFotos(); if (voltarCamera) ligar(); };
+$('nome').oninput = $('autorizou').onchange = podeSalvar;
+$('nome').onkeydown = (e) => { if (e.key === 'Enter') e.preventDefault(); };
+$('da-galeria').onclick = () => $('arq-fotos').click();
+$('arq-fotos').onchange = async ({ target }) => {
+  const erros = [], arquivos = [...target.files];
+  target.value = '';
+  if (!arquivos.length) return;
+  aviso('Analisando…');
+  for (const arq of arquivos) {
+    let b;
+    try { b = await createImageBitmap(arq); } catch { erros.push(`${arq.name}: não consegui abrir esta imagem.`); continue; }
+    try {
+      const r = await juntarFoto(b, b.width, b.height);
+      if (r) erros.push(`${arq.name}: ${r}`);
+    } catch (e) { erros.push(`${arq.name}: ${e.message}`); }
+    b.close();
+  }
+  aviso(erros.join(' ') || 'Fotos aceitas.');
+};
+$('da-camera').onclick = async () => {
+  if (fluxoPrevia) return;
+  try {
+    const f = await abrirCamera($('video-cadastro'), lado);
+    if (!$('cadastro').open || fluxoPrevia) return fechar(f);
+    fluxoPrevia = f;
+    $('video-cadastro').classList.toggle('espelho', lado === 'user');
+    $('previa').hidden = false;
+  } catch (e) { aviso(erroCamera(e)); }
+};
+$('tirar').onclick = async () => {
+  const v = $('video-cadastro');
+  $('tirar').disabled = true;
+  try { aviso(await juntarFoto(v, v.videoWidth, v.videoHeight) || 'Foto aceita. Tire outra com o rosto um pouco de lado para reconhecer melhor.'); }
+  catch (e) { aviso(`Não consegui analisar a foto: ${e.message}`); }
+  finally { $('tirar').disabled = false; }
+};
+$('salvar').onclick = async () => {
+  const nome = $('nome').value.trim();
+  if (pessoas.some((p) => p.nome.toLowerCase() === nome.toLowerCase())) return aviso('Já existe alguém com este nome. Acrescente o sobrenome.');
+  $('salvar').disabled = true;
+  try {
+    await banco.salvarPessoa({ id: crypto.randomUUID(), nome, vetores: fotos.map((f) => f.vetor), foto: fotos[0].foto, autorizado: Date.now() });
+  } catch (e) { podeSalvar(); return aviso(`Não consegui salvar: ${e.message}`); }
+  navigator.storage?.persist?.(); // pede ao navegador para nao descartar os dados
+  await recarregar();
+  $('cadastro').close();
+  recado(`${nome} foi cadastrado.`);
+};
+
+// ---------- relatorios ----------
+const CAB = { pessoa: [], dia: ['Dia'], hora: ['Hora'], mes: ['Mês'] };
+const quando = (t) => new Date(t).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+const periodoBR = (p) => p.split('-').reverse().join('/');
+async function dados() {
+  const dias = +$('periodo').value, d = new Date();
+  d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - dias);
+  const vs = (await banco.visitas()).filter((v) => dias < 0 || v.inicio >= d.getTime());
+  return { vs, nomes: new Map(pessoas.map((p) => [p.id, p.nome])) };
+}
+async function relatorio() {
+  const { vs, nomes } = await dados(), por = $('por').value;
+  const cab = [...CAB[por], 'Pessoa', 'Visitas', ...(por === 'pessoa' ? ['Retornos'] : []), 'Tempo total', 'Média', 'Última vez'];
+  const linhas = resumir(vs, nomes, por).map((l) => [...(por === 'pessoa' ? [] : [periodoBR(l.periodo)]), l.nome, l.visitas,
+    ...(por === 'pessoa' ? [l.visitas - 1] : []), duracao(l.total), duracao(l.media), quando(l.ultima)]);
+  const linha = (cs, tag) => { const tr = el('tr'); tr.append(...cs.map((c) => el(tag, c))); return tr; };
+  $('tabela').hidden = !linhas.length; $('sem-visitas').hidden = linhas.length > 0; $('exportar').disabled = !linhas.length;
+  $('tabela').tHead.replaceChildren(linha(cab, 'th'));
+  $('tabela').tBodies[0].replaceChildren(...linhas.map((l) => linha(l, 'td')));
+}
+$('periodo').onchange = $('por').onchange = relatorio;
+function baixar(nome, texto, tipo) {
+  const url = URL.createObjectURL(new Blob([texto], { type: tipo }));
+  el('a', null, { href: url, download: nome }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+const hoje = () => new Date().toLocaleDateString('sv-SE');
+$('exportar').onclick = async () => {
+  const { vs, nomes } = await dados(), f = (t) => new Date(t).toLocaleString('pt-BR').replace(',', '');
+  baixar(`visitas-${hoje()}.csv`, csv(['Pessoa', 'Entrada', 'Última leitura', 'Permanência'],
+    vs.sort((a, b) => a.inicio - b.inicio).map((v) => [nomes.get(v.pessoa) || '?', f(v.inicio), f(v.fim), duracao(v.fim - v.inicio)])), 'text/csv');
+};
+
+// ---------- ajustes ----------
+const form = $('ajustes');
+function mostrarAjustes() {
+  for (const k of ['ausencia', 'limite', 'retencao']) form[k].value = ajustes[k];
+  form.vida.checked = ajustes.vida;
+}
+const limpar = () => banco.apagarVisitasAntes(Date.now() - ajustes.retencao * 864e5);
+form.onsubmit = (e) => e.preventDefault();
+form.onchange = async () => {
+  if (!form.checkValidity() || !form.ausencia.value || !form.retencao.value) { recado('Valor fora do permitido. Mantive o anterior.'); return mostrarAjustes(); }
+  if (+form.retencao.value < ajustes.retencao && !confirm(`As visitas com mais de ${form.retencao.value} dias serão apagadas. Continuar?`)) return mostrarAjustes();
+  Object.assign(ajustes, { ausencia: +form.ausencia.value, limite: +form.limite.value, retencao: +form.retencao.value, vida: form.vida.checked });
+  await banco.salvarAjustes({ ...ajustes });
+  await limpar();
+  recado('Ajuste salvo.');
+};
+
+$('backup').onclick = async () => {
+  const ps = (await banco.pessoas()).map((p) => ({ ...p, vetores: p.vetores.map((v) => [...v]) }));
+  baixar(`presenca-copia-${hoje()}.json`, JSON.stringify({ app: 'presenca', versao: 1, pessoas: ps, visitas: await banco.visitas() }), 'application/json');
+};
+$('restaurar').onclick = () => $('arq-backup').click();
+$('arq-backup').onchange = async ({ target }) => {
+  const arq = target.files[0];
+  if (!arq) return;
+  try {
+    const d = JSON.parse(await arq.text());
+    if (d.app !== 'presenca' || d.versao !== 1) throw new Error('formato');
+    const ps = d.pessoas.map((p) => {
+      const vetores = p.vetores.map((v) => Float32Array.from(v));
+      if (!p.id || !p.nome || !vetores.length || vetores.some((v) => v.length !== 128 || !v.every(Number.isFinite)) || !/^data:image\/jpeg;base64,/.test(p.foto)) throw new Error('pessoa');
+      return { id: String(p.id), nome: String(p.nome), vetores, foto: p.foto, autorizado: +p.autorizado };
+    });
+    const vs = d.visitas.map((v) => { if (!v.id || !(v.fim >= v.inicio)) throw new Error('visita'); return { id: String(v.id), pessoa: String(v.pessoa), inicio: +v.inicio, fim: +v.fim }; });
+    await banco.restaurar(ps, vs);
+    await recarregar();
+    recado(`Cópia restaurada: ${ps.length} pessoas e ${vs.length} visitas.`);
+  } catch { recado('Este arquivo não é uma cópia válida do app. Nada foi alterado.'); }
+  target.value = '';
+};
+$('apagar-tudo').onclick = async () => {
+  if (!confirm('Apagar todas as pessoas, rostos e visitas deste aparelho? Não dá para desfazer.')) return;
+  if (fluxo) desligar();
+  await banco.apagarTudo();
+  presenca = new Presenca(ajustes);
+  await recarregar();
+  mostrarPresentes(Date.now());
+  recado('Todos os dados foram apagados.');
+};
+
+// ---------- inicio ----------
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch((e) => console.warn('sem modo offline', e));
+try {
+  await banco.abrir();
+  ajustes = { ...PADRAO, ...(await banco.lerAjustes()) };
+  await limpar();
+  presenca = new Presenca(ajustes, await banco.visitas(Date.now() - ajustes.ausencia * 1000));
+  mostrarAjustes();
+  await recarregar();
+  await motorPronto;
+  $('ligar').disabled = false;
+  textoCapa();
+} catch (e) {
+  console.error(e);
+  $('capa-texto').textContent = `O app não conseguiu iniciar: ${e.message}. Feche e abra de novo com internet.`;
+}

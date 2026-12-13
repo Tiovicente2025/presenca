@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- connect-src 'self': o navegador impede o app de enviar dados para outro endereco -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#12312b">
+<title>Presença</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icones/192.png">
+<link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+<main>
+  <section id="tela-camera" class="tela camera">
+    <div id="palco"><video id="video" playsinline muted></video><canvas id="marcas"></canvas>
+      <div id="capa">
+        <h1>Presença</h1>
+        <p id="capa-texto">Carregando o reconhecimento…</p>
+        <button id="ligar" class="principal" disabled>Ligar câmera</button>
+      </div>
+    </div>
+    <div id="faixa">
+      <div><strong id="qtd">0</strong><span>presentes agora</span></div>
+      <ul id="presentes"></ul>
+      <div class="acoes"><button id="virar" aria-label="Trocar câmera">Trocar</button><button id="desligar">Parar</button></div>
+    </div>
+  </section>
+
+  <section id="tela-pessoas" class="tela" hidden>
+    <header><h2>Pessoas</h2><button id="nova" class="principal">Cadastrar</button></header>
+    <ul id="lista-pessoas" class="lista"></ul>
+    <p id="sem-pessoas" class="vazio">Ninguém cadastrado. O app só registra quem estiver nesta lista; os outros rostos não são gravados.</p>
+  </section>
+
+  <section id="tela-relatorios" class="tela" hidden>
+    <header><h2>Relatórios</h2><button id="exportar">Baixar para Excel</button></header>
+    <div class="filtros">
+      <label>Período<select id="periodo"><option value="0">Hoje</option><option value="6">7 dias</option><option value="29" selected>30 dias</option><option value="-1">Tudo</option></select></label>
+      <label>Ver por<select id="por"><option value="pessoa">Pessoa</option><option value="dia">Dia</option><option value="hora">Hora de entrada</option><option value="mes">Mês</option></select></label>
+    </div>
+    <div class="rolagem"><table id="tabela"><thead></thead><tbody></tbody></table></div>
+    <p id="sem-visitas" class="vazio">Nenhuma visita neste período.</p>
+  </section>
+
+  <section id="tela-ajustes" class="tela" hidden>
+    <header><h2>Ajustes</h2></header>
+    <form id="ajustes" class="ajustes">
+      <label>Encerrar a visita após<span><input type="number" name="ausencia" min="10" max="3600" inputmode="numeric"> segundos sem ver a pessoa</span></label>
+      <label>Exigência do reconhecimento<select name="limite"><option value="0.36">Menor: reconhece mais, erra mais</option><option value="0.42">Normal</option><option value="0.5">Maior: confunde menos, falha mais</option></select></label>
+      <label>Apagar visitas com mais de<span><input type="number" name="retencao" min="1" max="3650" inputmode="numeric"> dias</span></label>
+      <label class="marcar"><input type="checkbox" name="vida"> Recusar foto ou tela na frente da câmera</label>
+    </form>
+    <h3>Cópia de segurança</h3>
+    <p>O arquivo contém rostos e visitas, sem senha. Guarde em local protegido.</p>
+    <div class="acoes"><button id="backup">Salvar cópia</button><button id="restaurar">Restaurar cópia</button><input type="file" id="arq-backup" accept=".json,application/json" hidden></div>
+    <h3>Dados</h3>
+    <p>Tudo fica só neste aparelho. Limpar os dados do navegador apaga os cadastros.</p>
+    <button id="apagar-tudo" class="perigo">Apagar todos os dados</button>
+  </section>
+</main>
+
+<nav>
+  <button data-tela="camera" aria-current="page">Câmera</button>
+  <button data-tela="pessoas">Pessoas</button>
+  <button data-tela="relatorios">Relatórios</button>
+  <button data-tela="ajustes">Ajustes</button>
+</nav>
+
+<dialog id="cadastro">
+  <form method="dialog">
+    <h2>Cadastrar pessoa</h2>
+    <label>Nome<input id="nome" maxlength="80" autocomplete="off"></label>
+    <div id="previa" hidden><video id="video-cadastro" playsinline muted></video><button type="button" id="tirar" class="principal">Tirar foto</button></div>
+    <div class="acoes"><button type="button" id="da-camera">Usar câmera</button><button type="button" id="da-galeria">Escolher fotos</button><input type="file" id="arq-fotos" accept="image/*" multiple hidden></div>
+    <ul id="fotos"></ul>
+    <p id="aviso-cadastro" role="status">Use de 1 a 5 fotos, só com a pessoa, de frente e com boa luz.</p>
+    <label class="marcar"><input type="checkbox" id="autorizou"> A pessoa autorizou o uso do rosto para registrar presença</label>
+    <div class="acoes fim"><button value="cancelar">Cancelar</button><button type="button" id="salvar" class="principal" disabled>Salvar</button></div>
+  </form>
+</dialog>
+<div id="recado" role="status" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
