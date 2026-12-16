@@ -76,6 +76,7 @@ async function ligar() {
   fluxo.getVideoTracks()[0].onended = () => { if (minha === rodada) { desligar(); $('capa-texto').textContent = 'A câmera foi desconectada.'; } };
   navigator.wakeLock?.request('screen').then((t) => { if (fluxo) trava = t; else t.release(); }, () => {});
   vigiar(minha);
+  vigiarPlacas(minha);
 }
 function desligar() {
   rodada++;
@@ -86,9 +87,11 @@ function desligar() {
   textoCapa();
 }
 function textoCapa() {
+  const auto = ajustes?.auto ? ' Rostos novos são gravados sozinhos como Visitante.' : '';
   $('capa-texto').textContent = pessoas.length
-    ? `${pessoas.length === 1 ? '1 pessoa cadastrada' : `${pessoas.length} pessoas cadastradas`}. Deixe o app aberto e a tela ligada durante o registro.`
-    : 'Cadastre alguém em Pessoas antes de começar. Só quem está cadastrado é registrado.';
+    ? `${pessoas.length === 1 ? '1 pessoa cadastrada' : `${pessoas.length} pessoas cadastradas`}.${auto} Deixe o app aberto e a tela ligada durante o registro.`
+    : ajustes?.auto ? `Ninguém cadastrado ainda.${auto} Deixe o app aberto e a tela ligada.`
+      : 'Cadastre alguém em Pessoas antes de começar. Só quem está cadastrado é registrado.';
 }
 
 const gravadas = new Map();
@@ -109,6 +112,55 @@ async function vigiar(minha) {
   }
 }
 
+// ---------- placas pela camera ----------
+let placasMarcas = [], placasQuando = 0;
+async function vigiarPlacas(minha) {
+  if (!ajustes.placas || !(await carros.instalado())) return;
+  while (minha === rodada) {
+    const ini = performance.now();
+    if (video.readyState >= 2 && video.videoWidth) {
+      try { placasMarcas = await carros.lerQuadro(video); placasQuando = Date.now(); }
+      catch (e) { console.error(e); await espera(3000); }
+    }
+    await espera(Math.max(300, 1000 - (performance.now() - ini)));
+  }
+  placasMarcas = [];
+}
+
+// ---------- rostos novos: gravados sozinhos ----------
+const candidatos = [];
+function recorte(f) { // a tela ainda guarda o quadro que foi analisado
+  const mini = el('canvas', null, { width: 160, height: 160 }), t = Math.max(f.x2 - f.x1, f.y2 - f.y1) * 1.4;
+  mini.getContext('2d').drawImage(tela, (f.x1 + f.x2 - t) / 2, (f.y1 + f.y2 - t) / 2, t, t, 0, 0, 160, 160);
+  return mini.toDataURL('image/jpeg', 0.8);
+}
+// So grava depois de ver o mesmo rosto em 6 quadros seguidos (cerca de 1 s), para nao gravar quem so passou.
+async function desconhecido(f, agora) {
+  for (let i = candidatos.length - 1; i >= 0; i--) if (agora - candidatos[i].ultimo > 4000) candidatos.splice(i, 1);
+  let c = candidatos.find((x) => semelhanca(x.vetores[0], f.vetor) >= ajustes.limite);
+  if (!c) { c = { vetores: [], n: 0 }; candidatos.push(c); }
+  c.n++; c.ultimo = agora;
+  const largura = f.x2 - f.x1;
+  if (largura > (c.largura || 0)) { c.largura = largura; c.foto = recorte(f); } // guarda a foto com o rosto maior
+  if (c.n % 2 === 1 && c.vetores.length < 3) c.vetores.push(f.vetor);
+  if (c.n < 6 || largura < 80) return null;
+  candidatos.splice(candidatos.indexOf(c), 1);
+  ajustes.contador = (ajustes.contador || 0) + 1;
+  await banco.salvarAjustes({ ...ajustes });
+  const p = { id: crypto.randomUUID(), nome: `Visitante ${ajustes.contador}`, vetores: c.vetores, foto: c.foto, autorizado: 0, auto: true, criado: agora };
+  await banco.salvarPessoa(p);
+  await recarregar();
+  recado(`Rosto novo gravado como ${p.nome}.`);
+  return p;
+}
+// A cada retorno de um visitante, guarda mais um angulo do rosto (ate 5) para reconhecer melhor.
+async function aprender(p, f, nota, agora) {
+  if (!p.auto || p.vetores.length >= 5 || nota > ajustes.limite + 0.12 || agora - (p.aprendeu || 0) < 3000) return;
+  p.aprendeu = agora; p.vetores.push(f.vetor);
+  const { aprendeu, ...salvar } = p;
+  await banco.salvarPessoa(salvar);
+}
+
 async function registrar(faces, dim) {
   const agora = Date.now(), itens = [], usados = new Set();
   for (const f of faces) {
@@ -116,8 +168,14 @@ async function registrar(faces, dim) {
     if (f.pequeno) texto = 'chegue mais perto';
     else if (ajustes.vida && f.vida < 0.5) { texto = 'parece foto ou tela'; cor = '#ffc24d'; }
     else {
-      const { pessoa } = reconhecer(f.vetor, pessoas, ajustes.limite);
+      const { pessoa, nota } = reconhecer(f.vetor, pessoas, ajustes.limite);
+      if (!pessoa && ajustes.auto) {
+        const nova = await desconhecido(f, agora);
+        texto = nova ? `${nova.nome} · gravado` : 'rosto novo · gravando…';
+        cor = nova ? '#8fe3c8' : '#ffc24d';
+      }
       if (pessoa && !usados.has(pessoa.id)) {
+        await aprender(pessoa, f, nota, agora);
         usados.add(pessoa.id);
         const v = presenca.ver(pessoa.id, agora);
         texto = v ? `${pessoa.nome} · ${duracao(v.fim - v.inicio)}` : pessoa.nome;
@@ -129,6 +187,10 @@ async function registrar(faces, dim) {
       }
     }
     itens.push({ f, texto, cor });
+  }
+  if (agora - placasQuando < 2500) for (const m of placasMarcas) {
+    const [w, h] = dim;
+    itens.push({ f: { x1: m.x1 * w, y1: m.y1 * h, x2: m.x2 * w, y2: m.y2 * h }, texto: m.texto, cor: m.cor });
   }
   desenhar(itens, dim);
   mostrarPresentes(agora);
@@ -164,7 +226,7 @@ document.addEventListener('visibilitychange', () => {
   else if (religar) { religar = false; ligar(); }
 });
 
-const carros = iniciarVeiculos({ $, el, recado, pixels, soltarCamera: () => { if (fluxo) desligar(); } });
+const carros = iniciarVeiculos({ $, el, recado, pixels, soltarCamera: () => { if (fluxo) desligar(); }, ajustes: () => ajustes });
 
 // ---------- navegacao ----------
 for (const b of document.querySelectorAll('nav button')) b.onclick = () => {
@@ -173,7 +235,7 @@ for (const b of document.querySelectorAll('nav button')) b.onclick = () => {
     $(`tela-${o.dataset.tela}`).hidden = o !== b;
   }
   if (b.dataset.tela === 'relatorios') relatorio();
-  if (b.dataset.tela !== 'veiculos') carros.sair();
+  if (b.dataset.tela !== 'veiculos' && !fluxo) carros.sair(); // com a camera ligada o leitor de placas segue aberto
 };
 
 // ---------- pessoas ----------
@@ -182,7 +244,18 @@ async function recarregar() {
   $('sem-pessoas').hidden = pessoas.length > 0;
   $('lista-pessoas').replaceChildren(...pessoas.map((p) => {
     const li = el('li'), d = el('div');
-    d.append(el('strong', p.nome), el('small', `Autorizado em ${new Date(p.autorizado).toLocaleDateString('pt-BR')}`));
+    const data = (t) => new Date(t).toLocaleDateString('pt-BR');
+    d.append(el('strong', p.nome), el('small', p.autorizado ? `Autorizado em ${data(p.autorizado)}` : `Gravado automaticamente em ${data(p.criado)}`));
+    const nomear = el('button', 'Dar nome', { onclick: async () => {
+      const nome = prompt(`Nome para ${p.nome}:`, p.auto ? '' : p.nome)?.trim();
+      if (!nome) return;
+      if (pessoas.some((x) => x !== p && x.nome.toLowerCase() === nome.toLowerCase())) return recado('Já existe alguém com este nome. Acrescente o sobrenome.');
+      const { aprendeu, ...salvar } = p;
+      await banco.salvarPessoa({ ...salvar, nome, auto: false });
+      await recarregar();
+      recado(`Agora é ${nome}.`);
+    } });
+    nomear.setAttribute('aria-label', `Dar nome a ${p.nome}`);
     const b = el('button', 'Apagar', { className: 'perigo', onclick: async () => {
       if (!confirm(`Apagar ${p.nome}, o rosto e todas as visitas? Não dá para desfazer.`)) return;
       pessoas = pessoas.filter((x) => x.id !== p.id); // para de registrar antes de apagar
@@ -192,7 +265,7 @@ async function recarregar() {
       recado(`${p.nome} foi apagado do aparelho.`);
     } });
     b.setAttribute('aria-label', `Apagar ${p.nome}`);
-    li.append(el('img', null, { src: p.foto, alt: '' }), d, b);
+    li.append(el('img', null, { src: p.foto, alt: '' }), d, ...(p.autorizado ? [] : [nomear]), b);
     return li;
   }));
   if (!fluxo && !$('ligar').disabled) textoCapa();
@@ -223,7 +296,8 @@ async function juntarFoto(fonte, w, h) {
   if (f.pequeno) return 'O rosto está pequeno demais. Use uma foto mais próxima.';
   if (fotos.length && semelhanca(fotos[0].vetor, f.vetor) < PADRAO.limite) return 'Esta foto parece ser de outra pessoa.';
   const outro = reconhecer(f.vetor, pessoas, PADRAO.limite).pessoa;
-  if (outro) return `Esta pessoa parece já estar cadastrada como ${outro.nome}.`;
+  if (outro) return outro.autorizado ? `Esta pessoa parece já estar cadastrada como ${outro.nome}.`
+    : `Este rosto já foi gravado automaticamente como ${outro.nome}. Use "Dar nome" na lista.`;
   const mini = el('canvas', null, { width: 160, height: 160 }), t = Math.max(f.x2 - f.x1, f.y2 - f.y1) * 1.4;
   mini.getContext('2d').drawImage(copia, (f.x1 + f.x2 - t) / 2, (f.y1 + f.y2 - t) / 2, t, t, 0, 0, 160, 160);
   fotos.push({ vetor: f.vetor, foto: mini.toDataURL('image/jpeg', 0.8) });
@@ -325,16 +399,26 @@ $('exportar').onclick = async () => {
 const form = $('ajustes');
 function mostrarAjustes() {
   for (const k of ['ausencia', 'limite', 'retencao']) form[k].value = ajustes[k];
-  form.vida.checked = ajustes.vida;
+  for (const k of ['vida', 'auto', 'placas']) form[k].checked = ajustes[k];
 }
-const limpar = () => banco.apagarVisitasAntes(Date.now() - ajustes.retencao * 864e5);
+// Apaga visitas antigas e os visitantes sem nome que nao voltaram dentro do prazo.
+async function limpar() {
+  const corte = Date.now() - ajustes.retencao * 864e5;
+  await banco.apagarVisitasAntes(corte);
+  const ativos = new Set((await banco.visitas(corte)).map((v) => v.pessoa));
+  for (const p of await banco.pessoas()) if (p.auto && (p.criado || 0) < corte && !ativos.has(p.id)) await banco.apagarPessoa(p.id);
+}
 form.onsubmit = (e) => e.preventDefault();
 form.onchange = async () => {
   if (!form.checkValidity() || !form.ausencia.value || !form.retencao.value) { recado('Valor fora do permitido. Mantive o anterior.'); return mostrarAjustes(); }
   if (+form.retencao.value < ajustes.retencao && !confirm(`As visitas com mais de ${form.retencao.value} dias serão apagadas. Continuar?`)) return mostrarAjustes();
-  Object.assign(ajustes, { ausencia: +form.ausencia.value, limite: +form.limite.value, retencao: +form.retencao.value, vida: form.vida.checked });
+  const placasAntes = ajustes.placas;
+  Object.assign(ajustes, { ausencia: +form.ausencia.value, limite: +form.limite.value, retencao: +form.retencao.value,
+    vida: form.vida.checked, auto: form.auto.checked, placas: form.placas.checked });
   await banco.salvarAjustes({ ...ajustes });
   await limpar();
+  await recarregar();
+  if (fluxo && placasAntes !== ajustes.placas) ligar();
   recado('Ajuste salvo.');
 };
 
@@ -352,14 +436,16 @@ $('arq-backup').onchange = async ({ target }) => {
     const ps = d.pessoas.map((p) => {
       const vetores = p.vetores.map((v) => Float32Array.from(v));
       if (!p.id || !p.nome || !vetores.length || vetores.some((v) => v.length !== 128 || !v.every(Number.isFinite)) || !/^data:image\/jpeg;base64,/.test(p.foto)) throw new Error('pessoa');
-      return { id: String(p.id), nome: String(p.nome), vetores, foto: p.foto, autorizado: +p.autorizado };
+      return { id: String(p.id), nome: String(p.nome), vetores, foto: p.foto, autorizado: +p.autorizado || 0, auto: !!p.auto, criado: +p.criado || 0 };
     });
     const vs = d.visitas.map((v) => { if (!v.id || !(v.fim >= v.inicio)) throw new Error('visita'); return { id: String(v.id), pessoa: String(v.pessoa), inicio: +v.inicio, fim: +v.fim }; });
     const cs = (d.veiculos || []).map((v) => {
       const placa = limparPlaca(v.placa);
       if (placa.length < 5) throw new Error('veiculo');
       const t = (k) => String(v[k] || '');
-      return { chave: chavePlaca(placa), placa, marca: t('marca'), modelo: t('modelo'), cor: t('cor'), responsavel: t('responsavel') };
+      const n = (k) => (Number.isFinite(+v[k]) ? +v[k] : 0);
+      return { chave: chavePlaca(placa), placa, marca: t('marca'), modelo: t('modelo'), cor: t('cor'), responsavel: t('responsavel'),
+        auto: !!v.auto, primeira: n('primeira'), ultima: n('ultima'), visitas: n('visitas') };
     });
     await banco.restaurar(ps, vs, cs);
     await recarregar();

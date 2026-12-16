@@ -9,15 +9,22 @@ ort.env.logLevel = 'error';
 export const CERTEZA_MARCA = 0.7;
 const AREA_MIN = 0.06, ALFABETO = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_';
 const ANTIGA = /^[A-Z]{3}\d{4}$/, MERCOSUL = /^[A-Z]{3}\d[A-Z]\d{2}$/;
-let det, plc, ocr, vis, textos;
+let det, plc, ocr, vis, textos, ler, completo;
 
-export async function carregar(ler) {
-  const abrir = async (n) => ort.InferenceSession.create(new Uint8Array(await ler(`${n}.onnx`)), { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
-  det = await abrir('detector'); plc = await abrir('placa'); ocr = await abrir('leitura'); vis = await abrir('visao');
-  const nomes = JSON.parse(new TextDecoder().decode(await ler('textos.json'))), v = new Float32Array(await ler('textos.bin'));
-  textos = {};
-  let i = 0;
-  for (const [k, lista] of Object.entries(nomes)) textos[k] = lista.map((nome) => [nome, v.subarray(i * 768, ++i * 768)]);
+const abrir = async (n) => ort.InferenceSession.create(new Uint8Array(await ler(`${n}.onnx`)), { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+// So as placas (leve, para a camera ao vivo); o resto abre quando precisar.
+export async function carregar(leitor) {
+  ler = leitor;
+  plc = await abrir('placa'); ocr = await abrir('leitura');
+}
+function carregarTudo() {
+  return completo ??= (async () => {
+    det = await abrir('detector'); vis = await abrir('visao');
+    const nomes = JSON.parse(new TextDecoder().decode(await ler('textos.json'))), v = new Float32Array(await ler('textos.bin'));
+    textos = {};
+    let i = 0;
+    for (const [k, lista] of Object.entries(nomes)) textos[k] = lista.map((nome) => [nome, v.subarray(i * 768, ++i * 768)]);
+  })();
 }
 
 // Recorta e redimensiona pela media da area (bilinear ao ampliar). Devolve RGB em 0..255.
@@ -149,7 +156,11 @@ async function identificar(img, c, placa) {
   return r;
 }
 
+// Camera ao vivo: so acha e le as placas.
+export const placas = async (img) => (await acharPlacas(img)).filter((p) => p.texto);
+
 export async function analisar(img) {
+  await carregarTudo();
   const livres = await acharPlacas(img), caixas = await acharVeiculos(img), fim = [], larga = (a, b) => (b.x2 - b.x1 > a.x2 - a.x1 ? b : a);
   const tirar = (lista) => { if (!lista.length) return null; const p = lista.reduce(larga); livres.splice(livres.indexOf(p), 1); return p; };
   for (const c of caixas.slice(0, 4)) {

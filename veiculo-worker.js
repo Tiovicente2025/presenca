@@ -1,7 +1,7 @@
-import { carregar, analisar } from './veiculo-motor.js';
+import { carregar, analisar, placas } from './veiculo-motor.js';
 
 let pronto;
-onmessage = async ({ data: { id, img, cache, base } }) => {
+onmessage = async ({ data: { id, img, cache, base, modo } }) => {
   try {
     pronto ??= (async () => {
       const c = await caches.open(cache);
@@ -12,7 +12,7 @@ onmessage = async ({ data: { id, img, cache, base } }) => {
       });
     })();
     await pronto;
-    postMessage({ id, veiculos: img ? await analisar(img) : null });
+    postMessage({ id, veiculos: !img ? null : modo === 'placas' ? await placas(img) : await analisar(img) });
   } catch (e) {
     postMessage({ id, erro: String(e?.message || e) });
   }

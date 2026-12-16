@@ -31,13 +31,13 @@
   <section id="tela-pessoas" class="tela" hidden>
     <header><h2>Pessoas</h2><button id="nova" class="principal">Cadastrar</button></header>
     <ul id="lista-pessoas" class="lista"></ul>
-    <p id="sem-pessoas" class="vazio">Ninguém cadastrado. O app só registra quem estiver nesta lista; os outros rostos não são gravados.</p>
+    <p id="sem-pessoas" class="vazio">Ninguém cadastrado. Com a gravação automática ligada (em Ajustes), cada rosto novo entra aqui como Visitante; toque em "Dar nome" para identificar.</p>
   </section>
 
   <section id="tela-veiculos" class="tela" hidden>
     <header><h2>Veículos</h2><button id="v-novo">Adicionar placa</button></header>
     <div id="v-baixar-caixa">
-      <p>Leia a placa e veja tipo, cor e marca provável por uma foto. Para isso, baixe o leitor uma vez (112 MB, de preferência no Wi-Fi). A foto não sai do aparelho.</p>
+      <p>Leia a placa por foto ou direto pela câmera, que salva cada placa nova sozinha e conta as visitas. Para isso, baixe o leitor uma vez (112 MB, de preferência no Wi-Fi). A imagem não sai do aparelho.</p>
       <button id="v-baixar" class="principal">Baixar leitor de veículos</button>
       <progress id="v-progresso" max="1" value="0" aria-label="Download do leitor" hidden></progress>
     </div>
@@ -50,7 +50,7 @@
     </div>
     <h3>Minha lista</h3>
     <ul id="v-lista" class="lista"></ul>
-    <p id="v-vazia">Nenhum veículo salvo. Quando a placa estiver na lista, o app mostra a marca e o responsável que você cadastrou.</p>
+    <p id="v-vazia">Nenhum veículo salvo. Cada placa lida entra aqui sozinha; toque em Editar para pôr marca, modelo e responsável.</p>
   </section>
 
   <section id="tela-relatorios" class="tela" hidden>
@@ -70,6 +70,8 @@
       <label>Exigência do reconhecimento<select name="limite"><option value="0.36">Menor: reconhece mais, erra mais</option><option value="0.42">Normal</option><option value="0.5">Maior: confunde menos, falha mais</option></select></label>
       <label>Apagar visitas com mais de<span><input type="number" name="retencao" min="1" max="3650" inputmode="numeric"> dias</span></label>
       <label class="marcar"><input type="checkbox" name="vida"> Recusar foto ou tela na frente da câmera</label>
+      <label class="marcar"><input type="checkbox" name="auto"> Gravar rostos novos automaticamente (como Visitante)</label>
+      <label class="marcar"><input type="checkbox" name="placas"> Ler e salvar placas pela câmera (precisa do leitor de veículos)</label>
     </form>
     <h3>Cópia de segurança</h3>
     <p>O arquivo contém rostos, visitas e veículos, sem senha. Guarde em local protegido.</p>

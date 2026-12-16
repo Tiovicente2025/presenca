@@ -1,5 +1,5 @@
 // Regras de presenca, sem tela nem banco: faceis de testar.
-export const PADRAO = { limite: 0.42, ausencia: 60, confirmar: 3, vida: true, retencao: 180 };
+export const PADRAO = { limite: 0.42, ausencia: 60, confirmar: 3, vida: true, retencao: 180, auto: true, placas: true, contador: 0 };
 
 export const semelhanca = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 

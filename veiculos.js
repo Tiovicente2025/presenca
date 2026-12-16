@@ -1,4 +1,4 @@
-// Aba Veiculos: le uma foto, mostra o resultado e compara a placa com a lista do aparelho.
+// Aba Veiculos: le placas (por foto ou pela camera ao vivo), salva sozinho e conta as visitas de cada placa.
 import * as banco from './banco.js';
 
 const CACHE = 'veiculos-1', BASE = new URL('./modelos-veiculo/', import.meta.url).href;
@@ -12,8 +12,12 @@ export const limpar = (p) => String(p).toUpperCase().replace(/[^A-Z0-9]/g, '');
 // ABC1234 e ABC1C34 sao o mesmo veiculo: o 5o caractere vira letra (0=A ... 9=J).
 export const chave = (p) => { const t = limpar(p); return /^[A-Z]{3}\d{4}$/.test(t) ? t.slice(0, 4) + 'ABCDEFGHIJ'[t[4]] + t.slice(5) : t; };
 
-export function iniciar({ $, el, recado, pixels, soltarCamera }) {
-  let lista = [], motor = null, seq = 0;
+const quando = (t) => new Date(t).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+const vezes = (n) => (n === 1 ? '1 visita' : `${n || 0} visitas`);
+
+export function iniciar({ $, el, recado, pixels, soltarCamera, ajustes }) {
+  let lista = [], motor = null, seq = 0, editando = null;
+  const leituras = new Map(), salvos = new Map();
   const pedidos = new Map();
 
   // ---------- arquivos do leitor ----------
@@ -56,16 +60,71 @@ export function iniciar({ $, el, recado, pixels, soltarCamera }) {
     await mostrarEstado();
   };
 
-  function pedir(img) {
+  function pedir(img, modo = 'tudo') {
     if (!motor) {
       motor = new Worker('veiculo-worker.js', { type: 'module' });
       motor.onmessage = ({ data }) => { const p = pedidos.get(data.id); pedidos.delete(data.id); if (data.erro) p.ruim(new Error(data.erro)); else p.ok(data.veiculos); };
       motor.onerror = (e) => { for (const p of pedidos.values()) p.ruim(new Error(e.message || 'o leitor parou')); pedidos.clear(); motor = null; };
     }
-    return new Promise((ok, ruim) => { const id = ++seq; pedidos.set(id, { ok, ruim }); motor.postMessage({ id, img, cache: CACHE, base: BASE }, [img.data.buffer]); });
+    return new Promise((ok, ruim) => { const id = ++seq; pedidos.set(id, { ok, ruim }); motor.postMessage({ id, img, cache: CACHE, base: BASE, modo }, [img.data.buffer]); });
   }
   // Solta a memoria dos modelos ao sair da aba.
-  function sair() { if (motor && !pedidos.size) { motor.terminate(); motor = null; } }
+  function sair() { if (motor && !pedidos.size && !vivo) { motor.terminate(); motor = null; } }
+
+  // ---------- registro automatico ----------
+  // Salva a placa na primeira vez e conta uma visita nova quando ela some por mais que o tempo de ausencia.
+  async function registrarPlaca(texto, extra = {}) {
+    const agora = Date.now(), k = chave(texto), ausencia = ajustes().ausencia * 1000;
+    let v = lista.find((x) => x.chave === k), nova = false, visita = false;
+    if (!v) {
+      v = { chave: k, placa: limpar(texto), marca: '', modelo: '', cor: '', responsavel: '', auto: true, primeira: agora, ultima: agora, visitas: 1, ...extra };
+      nova = visita = true;
+    } else {
+      if (!v.ultima || agora - v.ultima > ausencia) { v.visitas = (v.visitas || 0) + 1; visita = true; }
+      for (const [c, x] of Object.entries(extra)) if (x && !v[c]) v[c] = x; // completa sem apagar o que voce digitou
+      v.primeira ||= agora; v.ultima = agora;
+    }
+    // Grava na hora quando e visita nova; durante a visita, no maximo a cada 10 s.
+    if (visita || agora - (salvos.get(k) || 0) > 10000) {
+      salvos.set(k, agora);
+      await banco.salvarVeiculo(v);
+      if (visita) await recarregar();
+    }
+    if (nova) recado(`Placa ${v.placa} salva automaticamente.`);
+    return { v, nova, visita };
+  }
+
+  // ---------- camera ao vivo ----------
+  const tela = document.createElement('canvas'), ctx = tela.getContext('2d', { willReadFrequently: true });
+  let vivo = false;
+  async function lerQuadro(video) {
+    const e = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+    tela.width = Math.round(video.videoWidth * e); tela.height = Math.round(video.videoHeight * e);
+    ctx.drawImage(video, 0, 0, tela.width, tela.height);
+    const img = ctx.getImageData(0, 0, tela.width, tela.height), W = img.width, H = img.height;
+    vivo = true;
+    let placas;
+    try { placas = await pedir(img, 'placas'); } finally { vivo = false; }
+    const agora = Date.now(), marcas = [];
+    for (const p of placas) {
+      const k = chave(p.texto), conhecida = lista.find((x) => x.chave === k);
+      let texto = `${p.texto}?`, cor = '#ffc24d';
+      if (p.brasileira) {
+        // Placa nova so e salva depois de lida igual 2 vezes, para nao gravar leitura errada.
+        let l = leituras.get(k);
+        if (!l || agora - l.ultimo > 10000) l = { n: 0 };
+        l.n++; l.ultimo = agora; leituras.set(k, l);
+        if (conhecida || l.n >= 2) {
+          const { v, nova } = await registrarPlaca(p.texto);
+          texto = nova ? `${v.placa} · salva agora` : `${v.placa} · ${v.visitas}ª visita${v.responsavel ? ` · ${v.responsavel}` : ''}`;
+          cor = '#8fe3c8';
+        }
+      }
+      marcas.push({ x1: p.x1 / W, y1: p.y1 / H, x2: p.x2 / W, y2: p.y2 / H, texto, cor });
+    }
+    for (const [k, l] of leituras) if (agora - l.ultimo > 10000) leituras.delete(k);
+    return marcas;
+  }
 
   // ---------- leitura ----------
   $('v-tirar').onclick = () => { soltarCamera(); $('v-arq-camera').click(); };
@@ -83,11 +142,18 @@ export function iniciar({ $, el, recado, pixels, soltarCamera }) {
     $('v-resultado').replaceChildren(); $('v-aviso').hidden = false;
     $('v-aviso').textContent = motor ? 'Analisando…' : 'Abrindo o leitor e analisando. A primeira vez demora mais…';
     $('v-tirar').disabled = $('v-escolher').disabled = true;
-    try { mostrar(await pedir(img)); }
+    try { await mostrar(await pedir(img)); }
     catch (e) { $('v-aviso').textContent = `Não consegui analisar: ${e.message}`; }
     finally { $('v-tirar').disabled = $('v-escolher').disabled = false; }
   };
-  function mostrar(veiculos) {
+  async function mostrar(veiculos) {
+    const regs = [];
+    for (const v of veiculos) {
+      const p = v.placa;
+      regs.push(p?.texto && p.brasileira ? await registrarPlaca(p.texto, {
+        marca: v.marca && v.certezaMarca >= CERTEZA_MARCA ? v.marca : '', cor: v.certezaCor >= 0.5 ? v.cor : '',
+      }) : null);
+    }
     const q = $('v-quadro'), c = q.getContext('2d'), t = Math.max(3, q.width / 200);
     c.lineWidth = t; c.font = `700 ${t * 7}px system-ui, Roboto, sans-serif`;
     veiculos.forEach((v, i) => {
@@ -97,23 +163,26 @@ export function iniciar({ $, el, recado, pixels, soltarCamera }) {
     });
     $('v-aviso').hidden = veiculos.length > 0;
     $('v-aviso').textContent = 'Não encontrei um veículo. Tente mais perto, com a placa visível.';
-    $('v-resultado').replaceChildren(...veiculos.map((v, i) => cartao(v, veiculos.length > 1 ? i + 1 : 0)));
+    $('v-resultado').replaceChildren(...veiculos.map((v, i) => cartao(v, veiculos.length > 1 ? i + 1 : 0, regs[i])));
   }
-  function cartao(v, n) {
-    const li = el('li'), p = v.placa, achado = p?.texto && lista.find((x) => x.chave === chave(p.texto));
+  function cartao(v, n, reg) {
+    const li = el('li'), p = v.placa, achado = reg?.v || (p?.texto && lista.find((x) => x.chave === chave(p.texto)));
     const certaMarca = v.marca && v.certezaMarca >= CERTEZA_MARCA, certaCor = v.certezaCor >= 0.5;
     li.append(el('strong', (n ? `${n}. ` : '') + (p?.texto || (p ? 'Placa não lida' : 'Placa não visível')), { className: 'v-placa' }));
     if (p?.texto && !p.brasileira) li.append(el('p', 'Fora do padrão brasileiro. Confira na foto.'));
-    if (achado) li.append(el('p', `Na sua lista: ${[achado.marca, achado.modelo, achado.cor].filter(Boolean).join(' ') || 'sem detalhes'}${achado.responsavel ? `, de ${achado.responsavel}` : ''}`, { className: 'v-ok' }));
+    if (reg?.nova) li.append(el('p', 'Placa nova: salva automaticamente na sua lista.', { className: 'v-ok' }));
+    else if (achado) li.append(el('p', `Na sua lista: ${[achado.marca, achado.modelo, achado.cor].filter(Boolean).join(' ') || 'sem detalhes'}${achado.responsavel ? `, de ${achado.responsavel}` : ''} · ${achado.visitas || 1}ª visita`, { className: 'v-ok' }));
     li.append(el('p', `${TIPOS[v.tipo]}, cor ${v.cor}${certaCor ? '' : ' (incerta)'}`));
-    if (!achado && v.marca) li.append(el('p', certaMarca ? `Marca provável: ${v.marca} (não confirmada)` : 'Marca incerta'));
-    if (!achado) li.append(el('button', 'Salvar na minha lista', { type: 'button', onclick: () => abrirCadastro({ placa: p?.texto || '', marca: certaMarca ? v.marca : '', cor: certaCor ? v.cor : '' }) }));
+    if (v.marca && (!achado || reg?.nova)) li.append(el('p', certaMarca ? `Marca provável: ${v.marca} (não confirmada)` : 'Marca incerta'));
+    if (achado) li.append(el('button', 'Editar dados', { type: 'button', onclick: () => abrirCadastro(achado) }));
+    else li.append(el('button', 'Salvar na minha lista', { type: 'button', onclick: () => abrirCadastro({ placa: p?.texto || '', marca: certaMarca ? v.marca : '', cor: certaCor ? v.cor : '' }) }));
     return li;
   }
 
   // ---------- lista ----------
   const form = $('v-form');
   function abrirCadastro(d = {}) {
+    editando = d.chave || null;
     for (const k of ['placa', 'marca', 'modelo', 'cor', 'responsavel']) form[k].value = d[k] || '';
     $('v-erro').textContent = 'Confira a placa antes de salvar.';
     $('v-cadastro').showModal();
@@ -124,31 +193,39 @@ export function iniciar({ $, el, recado, pixels, soltarCamera }) {
     e.preventDefault();
     const placa = limpar(form.placa.value);
     if (placa.length < 5) { $('v-erro').textContent = 'Digite a placa completa.'; return; }
-    const v = { chave: chave(placa), placa };
-    for (const k of ['marca', 'modelo', 'cor', 'responsavel']) v[k] = form[k].value.trim();
-    const ja = lista.find((x) => x.chave === v.chave);
-    if (ja && !confirm(`${ja.placa} já está na lista. Trocar os dados?`)) return;
-    try { await banco.salvarVeiculo(v); } catch (er) { $('v-erro').textContent = `Não consegui salvar: ${er.message}`; return; }
+    const k = chave(placa), ja = lista.find((x) => x.chave === k), antigo = lista.find((x) => x.chave === editando);
+    if (ja && ja.chave !== editando && !confirm(`${ja.placa} já está na lista. Trocar os dados?`)) return;
+    // Mantem o historico de visitas ao editar.
+    const v = { visitas: 0, ...(antigo || {}), ...(ja || {}), chave: k, placa, auto: false };
+    for (const c of ['marca', 'modelo', 'cor', 'responsavel']) v[c] = form[c].value.trim();
+    try {
+      await banco.salvarVeiculo(v);
+      if (antigo && antigo.chave !== k) await banco.apagarVeiculo(antigo.chave);
+    } catch (er) { $('v-erro').textContent = `Não consegui salvar: ${er.message}`; return; }
     await recarregar();
     $('v-cadastro').close();
     recado(`${placa} foi salvo na lista.`);
   };
   async function recarregar() {
-    lista = (await banco.veiculos()).sort((a, b) => a.placa.localeCompare(b.placa));
+    lista = (await banco.veiculos()).sort((a, b) => (b.ultima || 0) - (a.ultima || 0) || a.placa.localeCompare(b.placa));
     $('v-vazia').hidden = lista.length > 0;
     $('v-lista').replaceChildren(...lista.map((v) => {
       const li = el('li'), d = el('div');
-      d.append(el('strong', v.placa), el('small', [[v.marca, v.modelo, v.cor].filter(Boolean).join(' '), v.responsavel].filter(Boolean).join(' · ')));
+      const info = [[v.marca, v.modelo, v.cor].filter(Boolean).join(' '), v.responsavel,
+        v.ultima ? `${vezes(v.visitas)}, última ${quando(v.ultima)}` : '', v.auto ? 'salva automaticamente' : ''];
+      d.append(el('strong', v.placa), el('small', info.filter(Boolean).join(' · ')));
+      const ed = el('button', 'Editar', { onclick: () => abrirCadastro(v) });
+      ed.setAttribute('aria-label', `Editar ${v.placa}`);
       const b = el('button', 'Apagar', { className: 'perigo', onclick: async () => {
         if (!confirm(`Apagar ${v.placa} da lista?`)) return;
         await banco.apagarVeiculo(v.chave);
         await recarregar();
       } });
       b.setAttribute('aria-label', `Apagar ${v.placa}`);
-      li.append(d, b);
+      li.append(d, ed, b);
       return li;
     }));
   }
   function limparTela() { $('v-resultado').replaceChildren(); $('v-quadro').hidden = $('v-aviso').hidden = true; }
-  return { recarregar, mostrarEstado, sair, limparTela };
+  return { recarregar, mostrarEstado, sair, limparTela, lerQuadro, instalado };
 }
