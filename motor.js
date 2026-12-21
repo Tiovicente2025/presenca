@@ -99,8 +99,8 @@ export async function aoVivo(img, f) {
 }
 
 // Analise completa. larguraMin descarta rostos pequenos demais para reconhecer.
-export async function analisar(img, { lado = 320, larguraMin = 60, vida = true } = {}) {
-  const faces = await detectar(img, lado);
+export async function analisar(img, { lado = 640, larguraMin = 48, vida = true, minimo = 0.65 } = {}) {
+  const faces = await detectar(img, lado, minimo);
   for (const f of faces) {
     f.pequeno = f.x2 - f.x1 < larguraMin;
     if (f.pequeno) continue;

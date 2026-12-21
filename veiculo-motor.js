@@ -107,17 +107,37 @@ async function lerPlaca(img, p) {
   }
   const br = opcoes.filter((o) => ANTIGA.test(o.texto) || MERCOSUL.test(o.texto));
   const m = (br.length ? br : opcoes.slice(0, 1)).reduce((a, b) => (b.conf > a.conf ? b : a));
-  const ok = br.length ? m.conf >= 0.8 : m.texto.length >= 5 && m.conf >= 0.85;
+  const ok = br.length ? m.conf >= 0.7 : m.texto.length >= 5 && m.conf >= 0.85;
   return { ...p, texto: ok ? m.texto : null, conf: ok ? m.conf : 0, brasileira: ok && br.length > 0 };
 }
-async function acharPlacas(img) {
-  const { t, e, dx, dy } = encaixar(img, 384, true, false, 255), s = await plc.run({ images: t }), { data: d, dims } = s.output0, placas = [];
+// Copia uma regiao da imagem (a placa fica maior quando o detector olha so um pedaco do quadro).
+function recortar(img, x, y, w, h) {
+  const d = new Uint8ClampedArray(w * h * 4);
+  for (let r = 0; r < h; r++) d.set(img.data.subarray(((y + r) * img.width + x) * 4, ((y + r) * img.width + x + w) * 4), r * w * 4);
+  return { data: d, width: w, height: h };
+}
+async function caixasDePlaca(img, ox, oy) {
+  const { t, e, dx, dy } = encaixar(img, 384, true, false, 255), s = await plc.run({ images: t }), { data: d, dims } = s.output0, caixas = [];
   for (let i = 0; i < dims[0]; i++) {
     const [, a, b, c, f, , nota] = d.subarray(i * 7, i * 7 + 7);
-    if (nota < 0.4) continue;
-    const p = { x1: Math.max(0, Math.trunc((a - dx) / e)), y1: Math.max(0, Math.trunc((b - dy) / e)), x2: Math.min(img.width, Math.trunc((c - dx) / e)), y2: Math.min(img.height, Math.trunc((f - dy) / e)) };
-    if (p.x2 - p.x1 > 4 && p.y2 - p.y1 > 4) placas.push(await lerPlaca(img, p));
+    if (nota < 0.3) continue;
+    const p = { nota, x1: ox + Math.max(0, Math.trunc((a - dx) / e)), y1: oy + Math.max(0, Math.trunc((b - dy) / e)), x2: ox + Math.min(img.width, Math.trunc((c - dx) / e)), y2: oy + Math.min(img.height, Math.trunc((f - dy) / e)) };
+    if (p.x2 - p.x1 > 4 && p.y2 - p.y1 > 4) caixas.push(p);
   }
+  return caixas;
+}
+// ladrilhar: o detector so recebe 384 x 384, entao em quadro largo olha tambem cada ponta em separado e acha placas mais distantes.
+async function acharPlacas(img, ladrilhar = false) {
+  const W = img.width, H = img.height, partes = [[0, 0, W, H]];
+  if (ladrilhar && W > H * 1.4) partes.push([0, 0, H, H], [W - H, 0, H, H]);
+  else if (ladrilhar && H > W * 1.4) partes.push([0, 0, W, W], [0, H - W, W, W]);
+  const todas = [];
+  for (const [x, y, w, h] of partes) todas.push(...await caixasDePlaca(w === W && h === H ? img : recortar(img, x, y, w, h), x, y));
+  todas.sort((a, b) => b.nota - a.nota);
+  const ficam = [];
+  for (const c of todas) if (!ficam.some((f) => sobrepoe(c, f) > 0.3)) ficam.push(c);
+  const placas = [];
+  for (const p of ficam) placas.push(await lerPlaca(img, p));
   return placas;
 }
 
@@ -157,7 +177,7 @@ async function identificar(img, c, placa) {
 }
 
 // Camera ao vivo: so acha e le as placas.
-export const placas = async (img) => (await acharPlacas(img)).filter((p) => p.texto);
+export const placas = async (img) => (await acharPlacas(img, true)).filter((p) => p.texto);
 
 export async function analisar(img) {
   await carregarTudo();

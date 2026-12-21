@@ -98,7 +98,7 @@ export function iniciar({ $, el, recado, pixels, soltarCamera, ajustes }) {
   const tela = document.createElement('canvas'), ctx = tela.getContext('2d', { willReadFrequently: true });
   let vivo = false;
   async function lerQuadro(video) {
-    const e = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+    const e = Math.min(1, 1920 / Math.max(video.videoWidth, video.videoHeight));
     tela.width = Math.round(video.videoWidth * e); tela.height = Math.round(video.videoHeight * e);
     ctx.drawImage(video, 0, 0, tela.width, tela.height);
     const img = ctx.getImageData(0, 0, tela.width, tela.height), W = img.width, H = img.height;
@@ -114,7 +114,7 @@ export function iniciar({ $, el, recado, pixels, soltarCamera, ajustes }) {
         let l = leituras.get(k);
         if (!l || agora - l.ultimo > 10000) l = { n: 0 };
         l.n++; l.ultimo = agora; leituras.set(k, l);
-        if (conhecida || l.n >= 2) {
+        if (conhecida || l.n >= 2 || p.conf >= 0.93) { // leitura muito segura vale sozinha
           const { v, nova } = await registrarPlaca(p.texto);
           texto = nova ? `${v.placa} · salva agora` : `${v.placa} · ${v.visitas}ª visita${v.responsavel ? ` · ${v.responsavel}` : ''}`;
           cor = '#8fe3c8';

@@ -48,31 +48,47 @@ const erroCamera = (e) => ({
 
 // ---------- camera ----------
 const video = $('video'), marcas = $('marcas');
-let fluxo = null, lado = localStorage.lado || 'user', rodada = 0, trava = null, religar = false;
+let fluxo = null, lado = localStorage.lado || 'environment', rodada = 0, trava = null, religar = false;
 
 async function abrirCamera(alvo, facing) {
   if (!navigator.mediaDevices) throw new Error('abra o app por um endereço https');
-  const f = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } } });
+  const f = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: facing, width: { ideal: 1920 }, height: { ideal: 1080 } } });
   alvo.srcObject = f;
   await alvo.play();
   return f;
 }
+// Camera IP: o navegador nao toca RTSP, entao o endereco aqui e um MP4/HLS (ex.: go2rtc converte o RTSP).
+async function abrirIP(alvo, url) {
+  alvo.crossOrigin = 'anonymous'; // sem isso o canvas fica "contaminado" e nao da para ler os pixels
+  alvo.src = url;
+  await alvo.play();
+  return { ip: true, getTracks: () => [], getVideoTracks: () => [{}] };
+}
 const fechar = (f) => f?.getTracks().forEach((t) => t.stop());
+let reconectar = false;
 
 async function ligar() {
   desligar();
   const minha = ++rodada;
   $('ligar').disabled = true;
   try {
-    const f = await abrirCamera(video, lado);
+    const f = ajustes.cameraIp ? await abrirIP(video, ajustes.cameraIp) : await abrirCamera(video, lado);
     if (minha !== rodada) return fechar(f);
     fluxo = f;
   } catch (e) {
     $('capa-texto').textContent = erroCamera(e);
     return;
   } finally { $('ligar').disabled = false; }
-  video.classList.toggle('espelho', lado === 'user');
+  video.classList.toggle('espelho', lado === 'user' && !fluxo.ip);
   $('capa').hidden = true;
+  if (fluxo.ip) { // camera IP caiu: tenta religar sozinho
+    reconectar = true;
+    video.onerror = video.onended = () => {
+      if (minha !== rodada) return;
+      desligar(); $('capa-texto').textContent = 'A câmera IP caiu. Tentando religar…';
+      setTimeout(() => { if (reconectar && !fluxo) ligar(); }, 4000);
+    };
+  }
   fluxo.getVideoTracks()[0].onended = () => { if (minha === rodada) { desligar(); $('capa-texto').textContent = 'A câmera foi desconectada.'; } };
   navigator.wakeLock?.request('screen').then((t) => { if (fluxo) trava = t; else t.release(); }, () => {});
   vigiar(minha);
@@ -81,6 +97,8 @@ async function ligar() {
 function desligar() {
   rodada++;
   fechar(fluxo); fluxo = null; video.srcObject = null;
+  video.onerror = video.onended = null;
+  if (video.getAttribute('src')) { video.removeAttribute('src'); video.load(); }
   trava?.release(); trava = null;
   marcas.getContext('2d').clearRect(0, 0, marcas.width, marcas.height);
   $('capa').hidden = false;
@@ -101,9 +119,9 @@ async function vigiar(minha) {
     const ini = performance.now();
     if (video.readyState >= 2 && video.videoWidth) {
       try {
-        const img = pixels(video, video.videoWidth, video.videoHeight, 960);
+        const img = pixels(video, video.videoWidth, video.videoHeight, 1280);
         const dim = [img.width, img.height];
-        const faces = await analisar(img, { lado: 320, vida: ajustes.vida });
+        const faces = await analisar(img, { lado: 640, vida: ajustes.vida });
         if (minha !== rodada) return;
         await registrar(faces, dim);
       } catch (e) { console.error(e); recado(`Falha ao analisar a imagem: ${e.message}`); await espera(2000); }
@@ -115,7 +133,12 @@ async function vigiar(minha) {
 // ---------- placas pela camera ----------
 let placasMarcas = [], placasQuando = 0;
 async function vigiarPlacas(minha) {
-  if (!ajustes.placas || !(await carros.instalado())) return;
+  if (!ajustes.placas) return;
+  let avisou = false;
+  while (minha === rodada && !(await carros.instalado())) { // leitor ainda nao baixado: avisa e espera
+    if (!avisou) { avisou = true; recado('Placas desligadas: baixe o leitor de veículos na aba Veículos.'); }
+    await espera(3000);
+  }
   while (minha === rodada) {
     const ini = performance.now();
     if (video.readyState >= 2 && video.videoWidth) {
@@ -137,13 +160,15 @@ function recorte(f) { // a tela ainda guarda o quadro que foi analisado
 // So grava depois de ver o mesmo rosto em 6 quadros seguidos (cerca de 1 s), para nao gravar quem so passou.
 async function desconhecido(f, agora) {
   for (let i = candidatos.length - 1; i >= 0; i--) if (agora - candidatos[i].ultimo > 4000) candidatos.splice(i, 1);
-  let c = candidatos.find((x) => semelhanca(x.vetores[0], f.vetor) >= ajustes.limite);
+  // rosto distante gera vetor menos nitido: aceita nota um pouco menor e compara com todos os vetores do candidato
+  let c = candidatos.find((x) => x.vetores.some((v) => semelhanca(v, f.vetor) >= ajustes.limite - 0.05));
   if (!c) { c = { vetores: [], n: 0 }; candidatos.push(c); }
   c.n++; c.ultimo = agora;
   const largura = f.x2 - f.x1;
-  if (largura > (c.largura || 0)) { c.largura = largura; c.foto = recorte(f); } // guarda a foto com o rosto maior
+  if (largura > (c.largura || 0)) { c.largura = largura; c.foto = recorte(f); c.melhor = f.vetor; } // guarda foto e vetor do rosto maior (mais nitido)
   if (c.n % 2 === 1 && c.vetores.length < 3) c.vetores.push(f.vetor);
-  if (c.n < 6 || largura < 80) return null;
+  if (c.n < 6 || largura < 56) return null;
+  if (c.melhor) c.vetores = [c.melhor, ...c.vetores.filter((v) => v !== c.melhor)].slice(0, 3);
   candidatos.splice(candidatos.indexOf(c), 1);
   ajustes.contador = (ajustes.contador || 0) + 1;
   await banco.salvarAjustes({ ...ajustes });
@@ -218,7 +243,7 @@ function desenhar(itens, [w, h]) {
   }
 }
 $('ligar').onclick = ligar;
-$('desligar').onclick = desligar;
+$('desligar').onclick = () => { reconectar = false; desligar(); };
 $('virar').onclick = () => { lado = localStorage.lado = lado === 'user' ? 'environment' : 'user'; if (fluxo) ligar(); };
 // O Android corta a camera em segundo plano: solta e religa ao voltar.
 document.addEventListener('visibilitychange', () => {
@@ -399,6 +424,7 @@ $('exportar').onclick = async () => {
 const form = $('ajustes');
 function mostrarAjustes() {
   for (const k of ['ausencia', 'limite', 'retencao']) form[k].value = ajustes[k];
+  form.cameraIp.value = ajustes.cameraIp || '';
   for (const k of ['vida', 'auto', 'placas']) form[k].checked = ajustes[k];
 }
 // Apaga visitas antigas e os visitantes sem nome que nao voltaram dentro do prazo.
@@ -412,13 +438,17 @@ form.onsubmit = (e) => e.preventDefault();
 form.onchange = async () => {
   if (!form.checkValidity() || !form.ausencia.value || !form.retencao.value) { recado('Valor fora do permitido. Mantive o anterior.'); return mostrarAjustes(); }
   if (+form.retencao.value < ajustes.retencao && !confirm(`As visitas com mais de ${form.retencao.value} dias serão apagadas. Continuar?`)) return mostrarAjustes();
-  const placasAntes = ajustes.placas;
+  const ip = form.cameraIp.value.trim();
+  if (ip && location.protocol === 'https:' && !/^https:\/\//.test(ip) && !/^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(ip)) {
+    recado('Este app é https: o navegador bloqueia vídeo http. Use um endereço https.'); return mostrarAjustes();
+  }
+  const placasAntes = ajustes.placas, ipAntes = ajustes.cameraIp;
   Object.assign(ajustes, { ausencia: +form.ausencia.value, limite: +form.limite.value, retencao: +form.retencao.value,
-    vida: form.vida.checked, auto: form.auto.checked, placas: form.placas.checked });
+    vida: form.vida.checked, auto: form.auto.checked, placas: form.placas.checked, cameraIp: ip });
   await banco.salvarAjustes({ ...ajustes });
   await limpar();
   await recarregar();
-  if (fluxo && placasAntes !== ajustes.placas) ligar();
+  if (fluxo && (placasAntes !== ajustes.placas || ipAntes !== ajustes.cameraIp)) ligar();
   recado('Ajuste salvo.');
 };
 

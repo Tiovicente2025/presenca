@@ -71,6 +71,8 @@
       <label>Apagar visitas com mais de<span><input type="number" name="retencao" min="1" max="3650" inputmode="numeric"> dias</span></label>
       <label class="marcar"><input type="checkbox" name="vida"> Recusar foto ou tela na frente da câmera</label>
       <label class="marcar"><input type="checkbox" name="auto"> Gravar rostos novos automaticamente (como Visitante)</label>
+      <label>Câmera IP no lugar da câmera do aparelho<input type="url" name="cameraIp" placeholder="https://servidor/api/stream.mp4?src=portao" autocomplete="off"></label>
+      <p class="dica">Deixe em branco para usar a câmera do aparelho. O endereço precisa ser https e entregar vídeo MP4 ou HLS que o navegador toque (câmera RTSP passa antes por um conversor, como o go2rtc).</p>
       <label class="marcar"><input type="checkbox" name="placas"> Ler e salvar placas pela câmera (precisa do leitor de veículos)</label>
     </form>
     <h3>Cópia de segurança</h3>
