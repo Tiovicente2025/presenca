@@ -97,10 +97,11 @@ export function iniciar({ $, el, recado, pixels, soltarCamera, ajustes }) {
   // ---------- camera ao vivo ----------
   const tela = document.createElement('canvas'), ctx = tela.getContext('2d', { willReadFrequently: true });
   let vivo = false;
-  async function lerQuadro(video) {
-    const e = Math.min(1, 1920 / Math.max(video.videoWidth, video.videoHeight));
-    tela.width = Math.round(video.videoWidth * e); tela.height = Math.round(video.videoHeight * e);
-    ctx.drawImage(video, 0, 0, tela.width, tela.height);
+  async function lerQuadro(video, zoom = 1) {
+    const cw = video.videoWidth / zoom, ch = video.videoHeight / zoom;
+    const e = Math.min(1, 1920 / Math.max(cw, ch));
+    tela.width = Math.round(cw * e); tela.height = Math.round(ch * e);
+    ctx.drawImage(video, (video.videoWidth - cw) / 2, (video.videoHeight - ch) / 2, cw, ch, 0, 0, tela.width, tela.height);
     const img = ctx.getImageData(0, 0, tela.width, tela.height), W = img.width, H = img.height;
     vivo = true;
     let placas;

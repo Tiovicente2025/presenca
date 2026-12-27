@@ -28,6 +28,8 @@ nav [aria-current] { color: var(--verde); font-weight: 600; border-top-color: va
 .camera { display: flex; flex-direction: column; padding: 0; max-width: none; background: #0c1513; color: #eef4f1; }
 #palco { flex: 1; min-height: 0; position: relative; overflow: hidden; }
 #video, #marcas { position: absolute; inset: 0; width: 100%; height: 100%; }
+#zoom-caixa { flex-direction: row; margin: 0; position: absolute; left: 12px; right: 12px; bottom: 12px; display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-radius: 12px; background: rgb(12 21 19 / .7); color: #eef4f1; }
+#zoom-caixa[hidden] { display: none; } #zoom { flex: 1; min-width: 0; min-height: 32px; margin: 0; padding: 0; }
 #video { object-fit: cover; } .espelho { transform: scaleX(-1); }
 #capa { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-end; gap: 12px; padding: 24px; background: #12312b; }
 #capa h1 { font-size: 2.75rem; line-height: 1; letter-spacing: -.02em; } #capa p { color: #b9cec6; max-width: 36ch; }

@@ -28,10 +28,11 @@ const analisar = (img, opcoes) => new Promise((ok, ruim) => {
 });
 
 const tela = el('canvas'), ctx = tela.getContext('2d', { willReadFrequently: true });
-function pixels(fonte, w, h, maximo) {
-  const e = Math.min(1, maximo / Math.max(w, h));
-  tela.width = Math.round(w * e); tela.height = Math.round(h * e);
-  ctx.drawImage(fonte, 0, 0, tela.width, tela.height);
+function pixels(fonte, w, h, maximo, zoom = 1) {
+  const cw = w / zoom, ch = h / zoom; // zoom digital: analisa so o centro, com mais pixels no alvo
+  const e = Math.min(1, maximo / Math.max(cw, ch));
+  tela.width = Math.round(cw * e); tela.height = Math.round(ch * e);
+  ctx.drawImage(fonte, (w - cw) / 2, (h - ch) / 2, cw, ch, 0, 0, tela.width, tela.height);
   return ctx.getImageData(0, 0, tela.width, tela.height);
 }
 
@@ -52,7 +53,7 @@ let fluxo = null, lado = localStorage.lado || 'environment', rodada = 0, trava =
 
 async function abrirCamera(alvo, facing) {
   if (!navigator.mediaDevices) throw new Error('abra o app por um endereço https');
-  const f = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: facing, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+  const f = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: facing, width: { ideal: 3840 }, height: { ideal: 2160 } } });
   alvo.srcObject = f;
   await alvo.play();
   return f;
@@ -64,6 +65,24 @@ async function abrirIP(alvo, url) {
   await alvo.play();
   return { ip: true, getTracks: () => [], getVideoTracks: () => [{}] };
 }
+// ---------- zoom ----------
+// Usa o zoom da propria camera quando o aparelho oferece; o que faltar e recorte digital.
+let zoom = Number(localStorage.zoom) || 1, digital = 1;
+async function aplicarZoom() {
+  const faixa = fluxo?.getVideoTracks()[0], cap = faixa?.getCapabilities?.().zoom;
+  let optico = 1;
+  if (cap) {
+    const alvo = Math.min(cap.max, Math.max(cap.min, zoom));
+    try { await faixa.applyConstraints({ advanced: [{ zoom: alvo }] }); optico = alvo; } catch (e) { console.error(e); }
+  }
+  digital = Math.max(1, zoom / optico);
+  video.style.transform = `scale(${video.classList.contains('espelho') ? -digital : digital}, ${digital})`;
+  placasMarcas = [];
+  $('zoom').value = zoom;
+  $('zoom-valor').textContent = `${zoom.toFixed(1).replace('.', ',')}x`;
+}
+$('zoom').oninput = ({ target }) => { zoom = Number(target.value); localStorage.zoom = zoom; aplicarZoom(); };
+
 const fechar = (f) => f?.getTracks().forEach((t) => t.stop());
 let reconectar = false;
 
@@ -81,6 +100,8 @@ async function ligar() {
   } finally { $('ligar').disabled = false; }
   video.classList.toggle('espelho', lado === 'user' && !fluxo.ip);
   $('capa').hidden = true;
+  $('zoom-caixa').hidden = false;
+  aplicarZoom();
   if (fluxo.ip) { // camera IP caiu: tenta religar sozinho
     reconectar = true;
     video.onerror = video.onended = () => {
@@ -102,6 +123,7 @@ function desligar() {
   trava?.release(); trava = null;
   marcas.getContext('2d').clearRect(0, 0, marcas.width, marcas.height);
   $('capa').hidden = false;
+  $('zoom-caixa').hidden = true;
   textoCapa();
 }
 function textoCapa() {
@@ -119,7 +141,7 @@ async function vigiar(minha) {
     const ini = performance.now();
     if (video.readyState >= 2 && video.videoWidth) {
       try {
-        const img = pixels(video, video.videoWidth, video.videoHeight, 1280);
+        const img = pixels(video, video.videoWidth, video.videoHeight, 1280, digital);
         const dim = [img.width, img.height];
         const faces = await analisar(img, { lado: 640, vida: ajustes.vida });
         if (minha !== rodada) return;
@@ -142,7 +164,7 @@ async function vigiarPlacas(minha) {
   while (minha === rodada) {
     const ini = performance.now();
     if (video.readyState >= 2 && video.videoWidth) {
-      try { placasMarcas = await carros.lerQuadro(video); placasQuando = Date.now(); }
+      try { placasMarcas = await carros.lerQuadro(video, digital); placasQuando = Date.now(); }
       catch (e) { console.error(e); await espera(3000); }
     }
     await espera(Math.max(300, 1000 - (performance.now() - ini)));
